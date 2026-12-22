@@ -1,10 +1,11 @@
-"""棋盘组件：绘制 4×7 交错六边形棋盘，支持点击自动补位、拖拽放置、右键移除。"""
+"""棋盘组件：4×7 交错六边形棋盘，支持点击自动补位、拖拽放置、棋盘内拖动换位、右键移除。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QDrag,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
@@ -15,7 +16,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from board_geometry import HexLayout
 
@@ -29,6 +30,8 @@ TEXT_COLOR = QColor("#ffffff")
 
 UNIT_HEX_SCALE = 0.86  # 棋子六边形相对格子六边形的内缩比例
 
+MOVE_MIME = "application/x-tft-board-move"  # 棋盘内拖动换位：数据为 "row,col"
+
 
 class BoardWidget(QWidget):
     """模拟金铲铲棋盘。
@@ -36,10 +39,15 @@ class BoardWidget(QWidget):
     交互：
     - 左侧点击棋子 → 由 place_next() 自动放到棋盘第一个空位
       （第 0 行从左到右，满了换下一行，直到最后一行）；
-    - 把左侧列表里的棋子拖到指定格子放下（纯文本 MIME 传棋子名）；
-      已有棋子的格子不接受拖放，不会覆盖原棋子；
-    - 右键点击棋盘上的棋子移除。
+    - 把左侧列表里的棋子拖到指定空格放下（纯文本 MIME 传棋子名）；
+    - 按住棋盘上的棋子拖到另一个空格换位（MOVE_MIME 传源格坐标）；
+    - 已有棋子的格子不接受放置/移动落点，不会覆盖原棋子；
+    - 右键点击棋盘上的棋子移除；
+    - 棋盘最多 MAX_UNITS（10）个棋子，满后不再接受新棋子（棋盘内移动不受限）。
     """
+
+    placementsChanged = Signal()
+    MAX_UNITS = 10
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -49,16 +57,21 @@ class BoardWidget(QWidget):
         self._hex_layout: HexLayout | None = None
         self._placements: dict[tuple[int, int], str] = {}
         self._hover_cell: tuple[int, int] | None = None
+        # 棋盘内拖动换位的按下状态
+        self._press_cell: tuple[int, int] | None = None
+        self._press_pos: QPointF | None = None
 
     # ---------- 公开接口（主窗口 / 后续模块使用） ----------
 
     def place_unit(self, row: int, col: int, name: str) -> None:
         self._placements[(row, col)] = name
         self.update()
+        self.placementsChanged.emit()
 
     def remove_unit(self, row: int, col: int) -> None:
         if self._placements.pop((row, col), None) is not None:
             self.update()
+            self.placementsChanged.emit()
 
     def unit_at(self, row: int, col: int) -> str | None:
         return self._placements.get((row, col))
@@ -68,11 +81,17 @@ class BoardWidget(QWidget):
         return dict(self._placements)
 
     def clear_units(self) -> None:
-        self._placements.clear()
-        self.update()
+        if self._placements:
+            self._placements.clear()
+            self.update()
+            self.placementsChanged.emit()
+
+    def is_full(self) -> bool:
+        """棋子数量是否已达上限（10 个）。"""
+        return len(self._placements) >= self.MAX_UNITS
 
     def first_empty_cell(self) -> tuple[int, int] | None:
-        """按行优先（第 0 行左→右，然后下一行……）返回第一个空位；棋盘满返回 None。"""
+        """按行优先（第 0 行左→右，然后下一行……）返回第一个空位；棋盘无空位返回 None。"""
         layout = self.hex_layout()
         for row in range(layout.rows):
             for col in range(layout.cols):
@@ -81,7 +100,9 @@ class BoardWidget(QWidget):
         return None
 
     def place_next(self, name: str) -> tuple[int, int] | None:
-        """把棋子放到第一个空位；棋盘满时返回 None（不放置）。"""
+        """把棋子放到第一个空位；棋子数已达上限（10）或棋盘无空位时返回 None（不放置）。"""
+        if self.is_full():
+            return None
         cell = self.first_empty_cell()
         if cell is None:
             return None
@@ -165,32 +186,88 @@ class BoardWidget(QWidget):
         font.setBold(True)
         return font
 
-    # ---------- 鼠标交互：右键移除（左键点击格子不再放置/覆盖） ----------
+    # ---------- 鼠标交互：右键移除 / 左键拖动换位 ----------
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.RightButton:
-            pos = event.position()
-            cell = self._cell_at(pos.x(), pos.y())
-            if cell is not None:
+        pos = event.position()
+        cell = self._cell_at(pos.x(), pos.y())
+        if cell is not None:
+            if event.button() == Qt.RightButton:
                 self.remove_unit(*cell)
+            elif event.button() == Qt.LeftButton and cell in self._placements:
+                # 记下按下位置，移动超过系统拖拽阈值后发起棋盘内拖动
+                self._press_cell = cell
+                self._press_pos = pos
         super().mousePressEvent(event)
 
-    # ---------- 拖放交互 ----------
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._press_cell is not None
+            and self._press_pos is not None
+            and event.buttons() & Qt.LeftButton
+        ):
+            pos = event.position()
+            moved = abs(pos.x() - self._press_pos.x()) + abs(pos.y() - self._press_pos.y())
+            if moved >= QApplication.startDragDistance():
+                src = self._press_cell
+                self._press_cell = None
+                self._press_pos = None
+                self._start_move_drag(src)
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._press_cell = None
+        self._press_pos = None
+        super().mouseReleaseEvent(event)
+
+    def _start_move_drag(self, src_cell: tuple[int, int]) -> None:
+        if self._placements.get(src_cell) is None:
+            return
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(MOVE_MIME, f"{src_cell[0]},{src_cell[1]}".encode("ascii"))
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+
+    # ---------- 拖放交互（列表拖入 / 棋盘内移动共用落点判定） ----------
+
+    @staticmethod
+    def _move_source(mime: QMimeData) -> tuple[int, int] | None:
+        if not mime.hasFormat(MOVE_MIME):
+            return None
+        try:
+            text = bytes(mime.data(MOVE_MIME)).decode("ascii")
+            row, col = text.split(",")
+            return int(row), int(col)
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    def _drop_target(self, mime: QMimeData, cell: tuple[int, int] | None) -> tuple[int, int] | None:
+        """判断拖拽内容能否落在 cell，返回可落点；不可放返回 None。"""
+        if cell is None:
+            return None
+        if mime.hasFormat(MOVE_MIME):
+            src = self._move_source(mime)
+            if src is None or src == cell or cell in self._placements:
+                return None  # 无效源 / 拖回原格 / 目标已占
+            return cell
+        if mime.hasText():
+            if cell in self._placements or self.is_full():
+                return None  # 已占格或已达 10 个上限
+            return cell
+        return None
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasText():
+        mime = event.mimeData()
+        if mime.hasFormat(MOVE_MIME) or mime.hasText():
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        if not event.mimeData().hasText():
-            event.ignore()
-            return
         pos = event.position()
-        cell = self._cell_at(pos.x(), pos.y())
-        if cell is not None and cell in self._placements:
-            cell = None  # 已有棋子的格子不接受拖放
+        cell = self._drop_target(event.mimeData(), self._cell_at(pos.x(), pos.y()))
         if cell != self._hover_cell:
             self._hover_cell = cell
             self.update()
@@ -206,13 +283,28 @@ class BoardWidget(QWidget):
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
+        mime = event.mimeData()
         pos = event.position()
-        cell = self._cell_at(pos.x(), pos.y())
-        name = event.mimeData().text().strip()
+        cell = self._drop_target(mime, self._cell_at(pos.x(), pos.y()))
         self._hover_cell = None
-        if cell is not None and name and cell not in self._placements:
-            self.place_unit(cell[0], cell[1], name)
-            event.acceptProposedAction()
-        else:
+        if cell is None:
             event.ignore()
+            self.update()
+            return
+
+        if mime.hasFormat(MOVE_MIME):
+            src = self._move_source(mime)
+            name = self._placements.pop(src, None) if src is not None else None
+            if name is not None:
+                self.place_unit(cell[0], cell[1], name)
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+        else:
+            name = mime.text().strip()
+            if name:
+                self.place_unit(cell[0], cell[1], name)
+                event.acceptProposedAction()
+            else:
+                event.ignore()
         self.update()
