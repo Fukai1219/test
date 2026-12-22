@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
 
         left_layout.addWidget(self.unit_list, 1)
 
-        hint = QLabel("拖拽棋子到棋盘，或点选棋子后点击棋盘格放置；右键点击棋盘上的棋子可移除。")
+        hint = QLabel("点击棋子自动放到第一个空位，或拖拽到棋盘指定格子；右键点击棋盘上的棋子可移除。")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666;")
         left_layout.addWidget(hint)
@@ -59,7 +59,8 @@ class MainWindow(QMainWindow):
         units = self._units if cost is None else [u for u in self._units if u.cost == cost]
         self.unit_list.set_units(units)
         self.title_label.setText(f"S19 棋子（{len(units)} 个）")
-        self.board.set_pending_unit(None)
 
     def _on_unit_clicked(self, item) -> None:
-        self.board.set_pending_unit(item.text())
+        if self.unit_list.was_just_dragged():
+            return  # 拖拽刚结束可能伴随一次 click 信号，忽略以免多放一个
+        self.board.place_next(item.text())

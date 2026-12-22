@@ -1,4 +1,4 @@
-"""棋盘组件：绘制 4×7 交错六边形棋盘，支持拖拽放置、点选放置、右键移除。"""
+"""棋盘组件：绘制 4×7 交错六边形棋盘，支持点击自动补位、拖拽放置、右键移除。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -34,8 +34,10 @@ class BoardWidget(QWidget):
     """模拟金铲铲棋盘。
 
     交互：
-    - 把左侧列表里的棋子拖到格子上放下（拖放经纯文本 MIME 传递棋子名）；
-    - 先点选左侧棋子，再左键点击空格子放下（可连续放多个相同棋子）；
+    - 左侧点击棋子 → 由 place_next() 自动放到棋盘第一个空位
+      （第 0 行从左到右，满了换下一行，直到最后一行）；
+    - 把左侧列表里的棋子拖到指定格子放下（纯文本 MIME 传棋子名）；
+      已有棋子的格子不接受拖放，不会覆盖原棋子；
     - 右键点击棋盘上的棋子移除。
     """
 
@@ -46,7 +48,6 @@ class BoardWidget(QWidget):
 
         self._hex_layout: HexLayout | None = None
         self._placements: dict[tuple[int, int], str] = {}
-        self._pending_unit: str | None = None
         self._hover_cell: tuple[int, int] | None = None
 
     # ---------- 公开接口（主窗口 / 后续模块使用） ----------
@@ -70,13 +71,22 @@ class BoardWidget(QWidget):
         self._placements.clear()
         self.update()
 
-    def set_pending_unit(self, name: str | None) -> None:
-        """设置“点选待放置”的棋子；传 None 表示取消。"""
-        self._pending_unit = name
-        self.setCursor(Qt.PointingHandCursor if name else Qt.ArrowCursor)
+    def first_empty_cell(self) -> tuple[int, int] | None:
+        """按行优先（第 0 行左→右，然后下一行……）返回第一个空位；棋盘满返回 None。"""
+        layout = self.hex_layout()
+        for row in range(layout.rows):
+            for col in range(layout.cols):
+                if (row, col) not in self._placements:
+                    return row, col
+        return None
 
-    def pending_unit(self) -> str | None:
-        return self._pending_unit
+    def place_next(self, name: str) -> tuple[int, int] | None:
+        """把棋子放到第一个空位；棋盘满时返回 None（不放置）。"""
+        cell = self.first_empty_cell()
+        if cell is None:
+            return None
+        self.place_unit(cell[0], cell[1], name)
+        return cell
 
     # ---------- 几何 ----------
 
@@ -155,16 +165,14 @@ class BoardWidget(QWidget):
         font.setBold(True)
         return font
 
-    # ---------- 鼠标交互：点选放置 / 右键移除 ----------
+    # ---------- 鼠标交互：右键移除（左键点击格子不再放置/覆盖） ----------
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        pos = event.position()
-        cell = self._cell_at(pos.x(), pos.y())
-        if cell is not None:
-            if event.button() == Qt.RightButton:
+        if event.button() == Qt.RightButton:
+            pos = event.position()
+            cell = self._cell_at(pos.x(), pos.y())
+            if cell is not None:
                 self.remove_unit(*cell)
-            elif event.button() == Qt.LeftButton and self._pending_unit:
-                self.place_unit(cell[0], cell[1], self._pending_unit)
         super().mousePressEvent(event)
 
     # ---------- 拖放交互 ----------
@@ -181,6 +189,8 @@ class BoardWidget(QWidget):
             return
         pos = event.position()
         cell = self._cell_at(pos.x(), pos.y())
+        if cell is not None and cell in self._placements:
+            cell = None  # 已有棋子的格子不接受拖放
         if cell != self._hover_cell:
             self._hover_cell = cell
             self.update()
@@ -200,7 +210,7 @@ class BoardWidget(QWidget):
         cell = self._cell_at(pos.x(), pos.y())
         name = event.mimeData().text().strip()
         self._hover_cell = None
-        if cell is not None and name:
+        if cell is not None and name and cell not in self._placements:
             self.place_unit(cell[0], cell[1], name)
             event.acceptProposedAction()
         else:
