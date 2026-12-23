@@ -11,6 +11,8 @@ from pathlib import Path
 
 DATA_FILE = Path(__file__).resolve().parent / "data" / "units_s19.json"
 
+KDA_TRAIT = "K/DA"  # K/DA 羁绊按场上 K/DA 棋子的总星级计数（不是棋子个数）
+
 
 @dataclass(frozen=True)
 class Unit:

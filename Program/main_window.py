@@ -6,7 +6,7 @@ from collections import Counter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QMainWindow, QVBoxLayout, QWidget
 
 from board_widget import BoardWidget
-from data import load_units
+from data import KDA_TRAIT, load_units
 from unit_palette import UnitPaletteWidget
 
 
@@ -80,7 +80,7 @@ class MainWindow(QMainWindow):
         self._update_synergy_stats()
 
     def _update_board_count(self) -> None:
-        count = len(self.board.placements())
+        count = self.board.player_unit_count()
         limit = BoardWidget.MAX_UNITS
         if count >= limit:
             self.count_label.setText(f"棋盘棋子：{count} / {limit}（已满）")
@@ -91,10 +91,13 @@ class MainWindow(QMainWindow):
 
     def _update_synergy_stats(self) -> None:
         counter: Counter[str] = Counter()
-        for name in self.board.placements().values():
-            unit = self._units_by_name.get(name)
-            if unit is not None:
-                counter.update(unit.traits)
+        for placed in self.board.placements().values():
+            unit = self._units_by_name.get(placed.name)
+            if unit is None:
+                continue
+            for trait in unit.traits:
+                # K/DA 特殊化：按场上 K/DA 棋子的总星级计数（三个三星 = 9），其余羁绊按棋子个数
+                counter[trait] += placed.stars if trait == KDA_TRAIT else 1
         if not counter:
             self.synergy_label.setText("当前羁绊：—")
             return
