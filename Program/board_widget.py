@@ -52,6 +52,7 @@ class BoardWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
+        self.setMouseTracking(True)
         self.setMinimumSize(560, 360)
 
         self._hex_layout: HexLayout | None = None
@@ -60,16 +61,21 @@ class BoardWidget(QWidget):
         # 棋盘内拖动换位的按下状态
         self._press_cell: tuple[int, int] | None = None
         self._press_pos: QPointF | None = None
+        # 悬停 tooltip（棋子名 → 羁绊列表）
+        self._unit_traits: dict[str, tuple[str, ...]] = {}
+        self._tooltip_name: str | None = None
 
     # ---------- 公开接口（主窗口 / 后续模块使用） ----------
 
     def place_unit(self, row: int, col: int, name: str) -> None:
         self._placements[(row, col)] = name
+        self._reset_tooltip()
         self.update()
         self.placementsChanged.emit()
 
     def remove_unit(self, row: int, col: int) -> None:
         if self._placements.pop((row, col), None) is not None:
+            self._reset_tooltip()
             self.update()
             self.placementsChanged.emit()
 
@@ -83,8 +89,13 @@ class BoardWidget(QWidget):
     def clear_units(self) -> None:
         if self._placements:
             self._placements.clear()
+            self._reset_tooltip()
             self.update()
             self.placementsChanged.emit()
+
+    def set_unit_traits(self, traits_by_name: dict[str, tuple[str, ...]]) -> None:
+        """设置 棋子名 → 羁绊列表 的查表，供悬停 tooltip 显示。"""
+        self._unit_traits = dict(traits_by_name)
 
     def is_full(self) -> bool:
         """棋子数量是否已达上限（10 个）。"""
@@ -214,7 +225,25 @@ class BoardWidget(QWidget):
                 self._press_pos = None
                 self._start_move_drag(src)
                 return
+        if not event.buttons():
+            # 悬停棋盘上的棋子 → tooltip 显示名称与羁绊
+            pos = event.position()
+            cell = self._cell_at(pos.x(), pos.y())
+            name = self._placements.get(cell) if cell is not None else None
+            if name != self._tooltip_name:
+                self._tooltip_name = name
+                self.setToolTip(self._tooltip_for(name) if name else "")
         super().mouseMoveEvent(event)
+
+    def _reset_tooltip(self) -> None:
+        self._tooltip_name = None
+        self.setToolTip("")
+
+    def _tooltip_for(self, name: str) -> str:
+        traits = self._unit_traits.get(name)
+        if traits:
+            return f"{name}\n羁绊：{'、'.join(traits)}"
+        return name
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._press_cell = None

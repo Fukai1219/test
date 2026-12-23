@@ -1,5 +1,7 @@
-"""主窗口：左侧棋子选择面板（六边形网格 + 搜索） + 右侧六边形棋盘。"""
+"""主窗口：左侧棋子选择面板（六边形网格 + 搜索 + 当前羁绊） + 右侧六边形棋盘。"""
 from __future__ import annotations
+
+from collections import Counter
 
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QMainWindow, QVBoxLayout, QWidget
 
@@ -16,8 +18,10 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 520)
 
         self._units = load_units()
+        self._units_by_name = {u.name: u for u in self._units}
 
         self.board = BoardWidget()
+        self.board.set_unit_traits({u.name: u.traits for u in self._units})
 
         self.unit_palette = UnitPaletteWidget()
         self.unit_palette.setFixedWidth(280)
@@ -44,6 +48,11 @@ class MainWindow(QMainWindow):
         self.count_label = QLabel()
         left_layout.addWidget(self.count_label)
 
+        # 当前羁绊统计（随棋盘棋子实时刷新）
+        self.synergy_label = QLabel()
+        self.synergy_label.setWordWrap(True)
+        left_layout.addWidget(self.synergy_label)
+
         hint = QLabel("点击棋子自动放到第一个空位，或拖拽到棋盘指定格子；棋盘上的棋子可拖动换位；右键棋子可移除。")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666;")
@@ -56,15 +65,19 @@ class MainWindow(QMainWindow):
         root.addWidget(self.board, 1)
         self.setCentralWidget(central)
 
-        self.board.placementsChanged.connect(self._update_board_count)
+        self.board.placementsChanged.connect(self._on_board_changed)
         self._apply_filters()
-        self._update_board_count()
+        self._on_board_changed()
 
     def _apply_filters(self, *_args) -> None:
         keyword = self.search_box.text().strip().lower()
         units = [u for u in self._units if not keyword or keyword in u.name.lower()]
         self.unit_palette.set_units(units)
         self.title_label.setText(f"S19 棋子（{len(units)} 个）")
+
+    def _on_board_changed(self) -> None:
+        self._update_board_count()
+        self._update_synergy_stats()
 
     def _update_board_count(self) -> None:
         count = len(self.board.placements())
@@ -75,6 +88,19 @@ class MainWindow(QMainWindow):
         else:
             self.count_label.setText(f"棋盘棋子：{count} / {limit}")
             self.count_label.setStyleSheet("color: #333;")
+
+    def _update_synergy_stats(self) -> None:
+        counter: Counter[str] = Counter()
+        for name in self.board.placements().values():
+            unit = self._units_by_name.get(name)
+            if unit is not None:
+                counter.update(unit.traits)
+        if not counter:
+            self.synergy_label.setText("当前羁绊：—")
+            return
+        ordered = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
+        text = "、".join(f"{trait} {count}" for trait, count in ordered)
+        self.synergy_label.setText(f"当前羁绊：{text}")
 
     def _on_unit_clicked(self, name: str) -> None:
         self.board.place_next(name)

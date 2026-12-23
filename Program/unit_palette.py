@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
-from data import Unit
+from data import Unit, format_unit_tooltip
 
 SQRT3 = math.sqrt(3)
 
@@ -91,6 +91,7 @@ class _PaletteCanvas(QWidget):
         self._hover_index = None
         self._press_index = None
         self._press_pos = None
+        self.setToolTip("")
         self._relayout()
         self.update()
 
@@ -243,6 +244,11 @@ class _PaletteCanvas(QWidget):
         hover = self._entry_at(pos.x(), pos.y())
         if hover != self._hover_index:
             self._hover_index = hover
+            # 悬停六边形 → tooltip 显示 名称 / 费用 / 羁绊
+            if hover is None:
+                self.setToolTip("")
+            else:
+                self.setToolTip(format_unit_tooltip(self._entries[hover][0]))
             self.update()
         super().mouseMoveEvent(event)
 
@@ -259,6 +265,7 @@ class _PaletteCanvas(QWidget):
         if self._hover_index is not None:
             self._hover_index = None
             self.update()
+        self.setToolTip("")
         super().leaveEvent(event)
 
     def _start_drag(self, unit: Unit) -> None:
