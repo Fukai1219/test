@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
 )
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from board_geometry import HexLayout
 
@@ -33,6 +33,8 @@ SPECIAL_FILL = QColor("#7a4bb8")  # 特殊棋子（地狱偶像）底色
 SPECIAL_BORDER = QColor("#d3b0ff")
 HOVER_BORDER = QColor("#ffd166")
 TEXT_COLOR = QColor("#ffffff")
+POPULATION_STYLE = "color: #e6edf3; font-size: 17px; font-weight: 700;"
+POPULATION_FULL_STYLE = "color: #e74c3c; font-size: 17px; font-weight: 700;"
 
 UNIT_HEX_SCALE = 0.86  # 棋子六边形相对格子六边形的内缩比例
 
@@ -96,6 +98,10 @@ class BoardWidget(QWidget):
         # 悬停 tooltip（棋子名 → 羁绊列表）
         self._unit_traits: dict[str, tuple[str, ...]] = {}
         self._tooltip_key: tuple[str, int] | None = None
+        # 右上角人口显示（EG：4人）
+        self.population_label = QLabel(self)
+        self.population_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._update_population_label()
 
     # ---------- 公开接口（主窗口 / 后续模块使用） ----------
 
@@ -213,8 +219,26 @@ class BoardWidget(QWidget):
         """棋盘状态变化的统一出口：同步特殊棋子后刷新并广播。"""
         self._sync_special_unit()
         self._reset_tooltip()
+        self._update_population_label()
         self.update()
         self.placementsChanged.emit()
+
+    # ---------- 右上角人口显示 ----------
+
+    def _update_population_label(self) -> None:
+        count = self.player_unit_count()
+        if count >= self.MAX_UNITS:
+            self.population_label.setText(f"{count}人（已满）")
+            self.population_label.setStyleSheet(POPULATION_FULL_STYLE)
+        else:
+            self.population_label.setText(f"{count}人")
+            self.population_label.setStyleSheet(POPULATION_STYLE)
+        self._place_population_label()
+
+    def _place_population_label(self) -> None:
+        self.population_label.adjustSize()
+        x = max(0, self.width() - self.population_label.width() - 14)
+        self.population_label.move(x, 10)
 
     # ---------- 几何 ----------
 
@@ -228,6 +252,7 @@ class BoardWidget(QWidget):
 
     def resizeEvent(self, event) -> None:
         self._hex_layout = HexLayout.fit(max(self.width(), 1), max(self.height(), 1))
+        self._place_population_label()
         super().resizeEvent(event)
 
     # ---------- 绘制 ----------
