@@ -26,6 +26,17 @@ PREVIEW_RADIUS = 26.0
 PREVIEW_GAP = 8.0
 SQRT3 = math.sqrt(3.0)
 
+ITEM_BUTTON_STYLE = (
+    "QPushButton { background: #2e3642; color: #e6edf3; border: 1px solid #4a5568;"
+    " border-radius: 6px; padding: 4px 12px; font-size: 12px; }"
+    "QPushButton:hover { border-color: #ffd166; }"
+)
+ITEM_DELETE_STYLE = (
+    "QPushButton { background: #3a2a2a; color: #ffb3b3; border: 1px solid #6b3a3a;"
+    " border-radius: 6px; padding: 4px 12px; font-size: 12px; }"
+    "QPushButton:hover { border-color: #ff6b6b; }"
+)
+
 
 def stage3_preview_units(lineup: dict, costs: dict[str, int]) -> list[dict]:
     """条目预览用棋子：只取第三阶段棋盘，按 星级数 > 费用数 从高到低排列。"""
@@ -115,9 +126,10 @@ class _PreviewCanvas(QWidget):
 
 
 class LineupItemWidget(QFrame):
-    """仓库里的一条阵容条目（横向预览第三阶段棋子）；点击 emit clicked(条目 id)。"""
+    """仓库里的一条阵容条目（横向预览第三阶段棋子 + 右侧 分享/删除）；点击条目本体 emit clicked(id)。"""
 
     clicked = Signal(str)
+    deleteRequested = Signal(str)
 
     def __init__(self, lineup: dict, costs: dict[str, int], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -131,23 +143,38 @@ class LineupItemWidget(QFrame):
             "QFrame#lineupItem:hover { border-color: #ffd166; }"
         )
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(10)
 
+        content = QVBoxLayout()
+        content.setSpacing(4)
         title = QLabel(f"{lineup.get('name', '阵容')} · {lineup.get('saved_at', '')}")
         title.setStyleSheet("color: #9fb0c3; font-size: 12px;")
         title.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        layout.addWidget(title)
+        content.addWidget(title)
 
         if self.preview_units:
             canvas = _PreviewCanvas(self.preview_units, costs)
-            layout.addWidget(canvas, 0, Qt.AlignLeft)
+            content.addWidget(canvas, 0, Qt.AlignLeft)
         else:
             empty = QLabel("（第三阶段棋盘为空）")
             empty.setStyleSheet("color: #8b949e; font-size: 12px;")
             empty.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            layout.addWidget(empty)
+            content.addWidget(empty)
+
+        row.addLayout(content, 1)
+
+        # 条目右侧：分享（暂不响应）/ 删除
+        self.share_button = QPushButton("分享")
+        self.share_button.setCursor(Qt.PointingHandCursor)
+        self.share_button.setStyleSheet(ITEM_BUTTON_STYLE)
+        self.delete_button = QPushButton("删除")
+        self.delete_button.setCursor(Qt.PointingHandCursor)
+        self.delete_button.setStyleSheet(ITEM_DELETE_STYLE)
+        self.delete_button.clicked.connect(lambda: self.deleteRequested.emit(self.lineup_id))
+        row.addWidget(self.share_button, 0, Qt.AlignTop)
+        row.addWidget(self.delete_button, 0, Qt.AlignTop)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -160,6 +187,7 @@ class WarehousePage(QWidget):
 
     entryClicked = Signal(str)
     backToEditorRequested = Signal()
+    entryDeleteRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -212,6 +240,7 @@ class WarehousePage(QWidget):
         for lineup in lineups:
             widget = LineupItemWidget(lineup, self._costs)
             widget.clicked.connect(self.entryClicked.emit)
+            widget.deleteRequested.connect(self.entryDeleteRequested.emit)
             self._list_layout.addWidget(widget)
             self._items.append(widget)
         self.title_label.setText(f"仓库（{len(lineups)} 套阵容）")

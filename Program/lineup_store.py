@@ -93,3 +93,12 @@ class LineupStore:
                 self._flush()
                 return copy.deepcopy(entry)
         return None
+
+    def remove(self, lineup_id: str) -> bool:
+        """删除条目并写盘；不存在返回 False。"""
+        before = len(self._lineups)
+        self._lineups = [e for e in self._lineups if e.get("id") != lineup_id]
+        if len(self._lineups) == before:
+            return False
+        self._flush()
+        return True

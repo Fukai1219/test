@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         self.warehouse_page.set_costs(costs_by_name)
         self.warehouse_page.entryClicked.connect(self._on_lineup_entry_clicked)
         self.warehouse_page.backToEditorRequested.connect(self._on_back_to_editor)
+        self.warehouse_page.entryDeleteRequested.connect(self._on_lineup_delete_requested)
         self.pages.addWidget(self.warehouse_page)
         self.setCentralWidget(self.pages)
 
@@ -234,10 +235,12 @@ class MainWindow(QMainWindow):
         """点「仓库」：跳到仓库页面并刷新条目列表。"""
         self.warehouse_page.set_lineups(self._store.lineups())
         self.pages.setCurrentIndex(PAGE_WAREHOUSE)
+        self._reset_save_button()  # 离开编辑页 → 本次「已保存」交互结束
 
     def _on_back_to_editor(self) -> None:
         """仓库页左上角的「← 返回编辑」：回到棋盘编辑页。"""
         self.pages.setCurrentIndex(PAGE_EDITOR)
+        self._reset_save_button()
 
     def _on_back_to_warehouse(self) -> None:
         """编辑页左上角的「← 返回」：回到刚才点击阵容的仓库页面。"""
@@ -267,10 +270,32 @@ class MainWindow(QMainWindow):
         self.modify_button.setEnabled(self._current_entry_id is not None)
 
     def _on_save_clicked(self) -> None:
-        """点「保存」：不弹窗，直接新建一个仓库条目（不覆盖原条目）。"""
+        """点「保存」：不弹窗，直接新建一个仓库条目（不覆盖原条目）；随后按钮变「已保存」并不再响应。"""
+        if not self.save_button.isEnabled():
+            return
         entry = self._store.add(self._collect_boards_payload())
         self._current_entry_id = entry["id"]
         self._update_modify_button()
+        self._mark_saved()
+
+    def _mark_saved(self) -> None:
+        """保存成功后：按钮变「已保存」并禁用（此次页面交互中不再响应）。"""
+        self.save_button.setText("已保存")
+        self.save_button.setEnabled(False)
+
+    def _reset_save_button(self) -> None:
+        """切页/打开其他阵容时把保存按钮复位为「保存」。"""
+        self.save_button.setText("保存")
+        self.save_button.setEnabled(True)
+
+    def _on_lineup_delete_requested(self, lineup_id: str) -> None:
+        """仓库条目点「删除」：移除条目并刷新仓库列表。"""
+        if not self._store.remove(lineup_id):
+            return
+        if self._current_entry_id == lineup_id:
+            self._current_entry_id = None
+            self._update_modify_button()
+        self.warehouse_page.set_lineups(self._store.lineups())
 
     def _on_modify_clicked(self) -> None:
         """点「修改」：覆盖保存到当前关联的原阵容条目（无关联则忽略）。"""
@@ -286,6 +311,7 @@ class MainWindow(QMainWindow):
         entry = self._store.get(lineup_id)
         if entry is None:
             return
+        self._reset_save_button()
         boards_data = entry.get("boards") or []
         for i, board in enumerate(self.boards):
             board.clear_units()
