@@ -72,7 +72,7 @@ class BoardWidget(QWidget):
       否则由 place_next() 放到棋盘第一个空位（1 星）；
     - 同一棋子棋盘上不能重复（把同名棋子拖进棋盘会被拒绝）；
     - 把左侧列表里的棋子拖到指定空格放下（纯文本 MIME 传棋子名，1 星）；
-    - 按住棋盘上的棋子拖到另一个空格换位（MOVE_MIME 传源格坐标，星级保留）；
+    - 按住棋盘上的棋子拖到另一个空格换位，拖到另一个棋子上则两棋子交换位置（星级跟着棋子走）；
     - 已有棋子的格子不接受放置/移动落点，不会覆盖原棋子；
     - 右键点击棋盘上的棋子移除（地狱偶像不能删除）；
     - 玩家棋子最多 MAX_UNITS（10）个，地狱偶像不计入；
@@ -290,8 +290,8 @@ class BoardWidget(QWidget):
         # 格子底色
         cell_path = self._hex_path(layout, row, col)
         painter.setBrush(QBrush(EMPTY_FILL))
-        if unit is None and self._hover_cell == cell:
-            painter.setPen(QPen(HOVER_BORDER, 3))
+        if self._hover_cell == cell:
+            painter.setPen(QPen(HOVER_BORDER, 3))  # 拖放落点高亮（空格或交换目标）
         else:
             painter.setPen(QPen(EMPTY_BORDER, 1.5))
         painter.drawPath(cell_path)
@@ -432,9 +432,9 @@ class BoardWidget(QWidget):
             return None
         if mime.hasFormat(MOVE_MIME):
             src = self._move_source(mime)
-            if src is None or src == cell or cell in self._placements:
-                return None  # 无效源 / 拖回原格 / 目标已占
-            return cell
+            if src is None or src == cell or src not in self._placements:
+                return None  # 无效源 / 拖回原格 / 源格已空
+            return cell  # 空格 → 移动；已占格 → 两棋子交换位置
         if mime.hasText():
             name = mime.text().strip()
             if (
@@ -485,7 +485,10 @@ class BoardWidget(QWidget):
             src = self._move_source(mime)
             unit = self._placements.pop(src, None) if src is not None else None
             if unit is not None:
-                self._placements[cell] = unit  # 星级随棋子一起移动
+                target = self._placements.get(cell)
+                if target is not None:
+                    self._placements[src] = target  # 目标已占 → 两棋子互换位置（星级跟着棋子走）
+                self._placements[cell] = unit
                 self._notify_changed()
                 event.acceptProposedAction()
             else:

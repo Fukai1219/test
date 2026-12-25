@@ -1,4 +1,4 @@
-"""主窗口：编辑页（左上角仓库/保存/返回 + 左侧棋子面板 + 右侧三阶段棋盘）+ 仓库页（阵容条目）。"""
+"""主窗口：编辑页（左上角仓库/保存/修改/返回 + 左侧棋子面板 + 右侧三阶段棋盘）+ 仓库页（阵容条目）。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QTabBar,
@@ -70,8 +69,12 @@ class MainWindow(QMainWindow):
         self.warehouse_button.clicked.connect(self._open_warehouse)
         self.save_button = QPushButton("保存")
         self.save_button.clicked.connect(self._on_save_clicked)
+        self.modify_button = QPushButton("修改")
+        self.modify_button.setEnabled(False)  # 没有关联的仓库条目时不可用
+        self.modify_button.clicked.connect(self._on_modify_clicked)
         top_row.addWidget(self.warehouse_button)
         top_row.addWidget(self.save_button)
+        top_row.addWidget(self.modify_button)
         top_row.addStretch(1)
         left_layout.addLayout(top_row)
 
@@ -259,44 +262,24 @@ class MainWindow(QMainWindow):
             boards.append({"units": units})
         return boards
 
-    def _build_save_dialog(self) -> QMessageBox:
-        """保存小窗：有当前条目时可「覆盖原保存」，否则只有「新建条目」/「取消」。"""
-        box = QMessageBox(self)
-        box.setWindowTitle("保存阵容")
-        box.setIcon(QMessageBox.Question)
-        box.setText("保存当前三个棋盘到仓库：覆盖原保存，还是新建条目？")
-        if self._current_entry_id is not None:
-            box.addButton("覆盖原保存", QMessageBox.AcceptRole)
-        box.addButton("新建条目", QMessageBox.AcceptRole)
-        box.addButton("取消", QMessageBox.RejectRole)
-        return box
-
-    def _ask_save_action(self) -> str | None:
-        """弹保存小窗；返回 'overwrite' / 'new' / None（取消）。"""
-        box = self._build_save_dialog()
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is None:
-            return None
-        text = clicked.text()
-        if text == "覆盖原保存":
-            return "overwrite"
-        if text == "新建条目":
-            return "new"
-        return None
+    def _update_modify_button(self) -> None:
+        """「修改」只在当前编辑关联了仓库条目（从仓库打开 / 刚保存过）时可用。"""
+        self.modify_button.setEnabled(self._current_entry_id is not None)
 
     def _on_save_clicked(self) -> None:
-        action = self._ask_save_action()
-        if action is None:
-            return
-        payload = self._collect_boards_payload()
-        if action == "overwrite" and self._current_entry_id is not None:
-            entry = self._store.update(self._current_entry_id, payload)
-            if entry is not None:
-                return
-            # 原条目已不存在 → 退而新建
-        entry = self._store.add(payload)
+        """点「保存」：不弹窗，直接新建一个仓库条目（不覆盖原条目）。"""
+        entry = self._store.add(self._collect_boards_payload())
         self._current_entry_id = entry["id"]
+        self._update_modify_button()
+
+    def _on_modify_clicked(self) -> None:
+        """点「修改」：覆盖保存到当前关联的原阵容条目（无关联则忽略）。"""
+        if self._current_entry_id is None:
+            return
+        entry = self._store.update(self._current_entry_id, self._collect_boards_payload())
+        if entry is None:
+            self._current_entry_id = None
+            self._update_modify_button()
 
     def _on_lineup_entry_clicked(self, lineup_id: str) -> None:
         """仓库里点条目 → 把三阶段棋盘恢复到该阵容，回编辑页并显示「返回」。"""
@@ -318,5 +301,6 @@ class MainWindow(QMainWindow):
                     int(unit.get("stars", 1)),
                 )
         self._current_entry_id = lineup_id
+        self._update_modify_button()
         self.back_button.setVisible(True)
         self.pages.setCurrentIndex(PAGE_EDITOR)
