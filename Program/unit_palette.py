@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
 from data import Unit, format_unit_tooltip
+from theme import cost_color, text_color_on
 
 SQRT3 = math.sqrt(3)
 
@@ -31,10 +32,7 @@ GROUP_GAP = 14.0  # 费用组之间的间距
 HEADER_HEIGHT = 26.0  # 组标题（"1费" 等）高度
 PADDING = 10.0  # 画布内边距
 
-UNIT_FILL = QColor("#3d6db5")
-UNIT_BORDER = QColor("#a9cbff")
 UNIT_HOVER_BORDER = QColor("#ffd166")
-UNIT_TEXT = QColor("#ffffff")
 
 
 class UnitPaletteWidget(QScrollArea):
@@ -50,13 +48,16 @@ class UnitPaletteWidget(QScrollArea):
         self._canvas.unitClicked.connect(self.unitClicked.emit)
         self.setWidget(self._canvas)
 
-    def set_units(self, units: list[Unit]) -> None:
-        """设置要展示的棋子（按费用自动分组、升序排列）。"""
-        self._canvas.set_units(units)
+    def set_units(self, units: list[Unit], show_headers: bool = True) -> None:
+        """设置要展示的棋子（按费用自动分组、升序排列）；show_headers=False 隐藏费用组标题。"""
+        self._canvas.set_units(units, show_headers)
 
     # ---- 供主窗口/验证使用的只读信息 ----
     def unit_count(self) -> int:
         return self._canvas.unit_count()
+
+    def headers_shown(self) -> bool:
+        return self._canvas.show_headers()
 
     def group_costs(self) -> list[int]:
         return self._canvas.group_costs()
@@ -77,13 +78,15 @@ class _PaletteCanvas(QWidget):
         self._groups: list[tuple[int, list[Unit]]] = []
         self._entries: list[tuple[Unit, float, float]] = []  # (棋子, 中心x, 中心y)
         self._header_ys: list[tuple[str, float]] = []
+        self._show_headers = True  # 羁绊筛选时隐藏费用组标题
         self._hover_index: int | None = None
         self._press_index: int | None = None
         self._press_pos: QPointF | None = None
 
     # ---------- 数据 ----------
 
-    def set_units(self, units: list[Unit]) -> None:
+    def set_units(self, units: list[Unit], show_headers: bool = True) -> None:
+        self._show_headers = show_headers
         groups: dict[int, list[Unit]] = {}
         for unit in units:
             groups.setdefault(unit.cost, []).append(unit)
@@ -101,6 +104,9 @@ class _PaletteCanvas(QWidget):
     def group_costs(self) -> list[int]:
         return [cost for cost, _units in self._groups]
 
+    def show_headers(self) -> bool:
+        return self._show_headers
+
     # ---------- 布局 ----------
 
     def _relayout(self) -> None:
@@ -115,8 +121,9 @@ class _PaletteCanvas(QWidget):
         headers: list[tuple[str, float]] = []
         y = PADDING
         for cost, units in self._groups:
-            headers.append((f"{cost}费", y))
-            y += HEADER_HEIGHT
+            if self._show_headers:
+                headers.append((f"{cost}费", y))
+                y += HEADER_HEIGHT
             for i, unit in enumerate(units):
                 row, col = divmod(i, cols)
                 cx = PADDING + hex_w / 2.0 + col * cell_w
@@ -170,15 +177,17 @@ class _PaletteCanvas(QWidget):
 
         hex_w = SQRT3 * HEX_RADIUS
         for i, (unit, cx, cy) in enumerate(self._entries):
-            painter.setBrush(QBrush(UNIT_FILL))
+            # 边框与填充同色（按费用取色，后续贴图用）
+            fill = cost_color(unit.cost)
+            painter.setBrush(QBrush(fill))
             if i == self._hover_index:
                 painter.setPen(QPen(UNIT_HOVER_BORDER, 3))
             else:
-                painter.setPen(QPen(UNIT_BORDER, 1.5))
+                painter.setPen(QPen(fill, 1.5))
             painter.drawPath(self._hex_path(cx, cy))
 
             painter.setFont(self._font_for(unit.name))
-            painter.setPen(UNIT_TEXT)
+            painter.setPen(text_color_on(fill))
             text_rect = QRectF(
                 cx - hex_w / 2.0 + 2.0,
                 cy - HEX_RADIUS * 0.65,

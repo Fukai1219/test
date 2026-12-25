@@ -23,6 +23,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from board_geometry import HexLayout
+from theme import cost_color, text_color_on
 
 BOARD_BG = QColor("#1c2128")
 EMPTY_FILL = QColor("#2e3642")
@@ -95,8 +96,9 @@ class BoardWidget(QWidget):
         # 棋盘内拖动换位的按下状态
         self._press_cell: tuple[int, int] | None = None
         self._press_pos: QPointF | None = None
-        # 悬停 tooltip（棋子名 → 羁绊列表）
+        # 悬停 tooltip（棋子名 → 羁绊列表）与费用查表（棋子六边形按费用取色）
         self._unit_traits: dict[str, tuple[str, ...]] = {}
+        self._unit_costs: dict[str, int] = {}
         self._tooltip_key: tuple[str, int] | None = None
         # 右上角人口显示（EG：4人）
         self.population_label = QLabel(self)
@@ -131,6 +133,10 @@ class BoardWidget(QWidget):
     def set_unit_traits(self, traits_by_name: dict[str, tuple[str, ...]]) -> None:
         """设置 棋子名 → 羁绊列表 的查表（tooltip 与特殊棋子联动用）。"""
         self._unit_traits = dict(traits_by_name)
+
+    def set_unit_costs(self, costs_by_name: dict[str, int]) -> None:
+        """设置 棋子名 → 费用 的查表（棋子六边形边框+填充按费用取色）。"""
+        self._unit_costs = dict(costs_by_name)
 
     def player_unit_count(self) -> int:
         """玩家放置的棋子数（不含特殊棋子地狱偶像）。"""
@@ -293,17 +299,23 @@ class BoardWidget(QWidget):
         if unit is None:
             return
 
-        # 棋子六边形（内缩一点，能看出格子边界）；特殊棋子（地狱偶像）用紫色区分
+        # 棋子六边形（内缩一点，能看出格子边界）
+        # 普通棋子：边框+填充同一费用色（后续贴图）；特殊棋子（地狱偶像）用紫色区分
         is_special = unit.name == SPECIAL_UNIT_NAME
+        if is_special:
+            fill_color, border_color = SPECIAL_FILL, SPECIAL_BORDER
+        else:
+            fill_color = cost_color(self._unit_costs.get(unit.name))
+            border_color = fill_color
         unit_path = self._hex_path(layout, row, col, UNIT_HEX_SCALE)
-        painter.setBrush(QBrush(SPECIAL_FILL if is_special else UNIT_FILL))
-        painter.setPen(QPen(SPECIAL_BORDER if is_special else UNIT_BORDER, 2))
+        painter.setBrush(QBrush(fill_color))
+        painter.setPen(QPen(border_color, 2))
         painter.drawPath(unit_path)
 
         # 棋子名：写在六边形中部偏上
         cx, cy = layout.center(row, col)
         painter.setFont(self._unit_font(layout.radius))
-        painter.setPen(TEXT_COLOR)
+        painter.setPen(TEXT_COLOR if is_special else text_color_on(fill_color))
         name_rect = QRectF(
             cx - layout.hex_width / 2 + 6,
             cy - layout.radius * 0.70,
@@ -317,14 +329,18 @@ class BoardWidget(QWidget):
         star_font.setPixelSize(max(9, int(layout.radius * 0.30)))
         star_font.setBold(True)
         painter.setFont(star_font)
-        painter.setPen(STAR_COLORS.get(unit.stars, STAR_COLORS[1]))
         star_rect = QRectF(
             cx - layout.hex_width / 2,
             cy + layout.radius * 0.18,
             layout.hex_width,
             layout.radius * 0.52,
         )
-        painter.drawText(star_rect, Qt.AlignHCenter | Qt.AlignVCenter, "★" * unit.stars)
+        star_text = "★" * unit.stars
+        # 深色描边垫底，保证任何费用底色上星星都清晰
+        painter.setPen(QColor("#0d1117"))
+        painter.drawText(star_rect.translated(1.0, 1.0), Qt.AlignHCenter | Qt.AlignVCenter, star_text)
+        painter.setPen(STAR_COLORS.get(unit.stars, STAR_COLORS[1]))
+        painter.drawText(star_rect, Qt.AlignHCenter | Qt.AlignVCenter, star_text)
 
     @staticmethod
     def _unit_font(radius: float) -> QFont:
