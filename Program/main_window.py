@@ -1,4 +1,4 @@
-"""主窗口：左侧棋子选择面板 + 右侧三阶段棋盘页签（各自保留棋子）、右上角人口、下方羁绊条。"""
+"""主窗口：编辑页（左上角仓库/保存/返回 + 左侧棋子面板 + 右侧三阶段棋盘）+ 仓库页（阵容条目）。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QTabBar,
@@ -16,13 +17,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from board_widget import BoardWidget
+from board_widget import SPECIAL_UNIT_NAME, BoardWidget
 from data import KDA_TRAIT, load_units
+from lineup_store import LineupStore
 from synergy_bar import SynergyBar
 from trait_filter import TraitFilterPopup
 from unit_palette import UnitPaletteWidget
+from warehouse_page import WarehousePage
 
 STAGE_NAMES = ("第一阶段", "第二阶段", "第三阶段")
+
+PAGE_EDITOR = 0
+PAGE_WAREHOUSE = 1
 
 
 class MainWindow(QMainWindow):
@@ -44,6 +50,10 @@ class MainWindow(QMainWindow):
         ]
         self._trait_filter: str | None = None
 
+        # 阵容仓库（软件内部 JSON 文件）：当前编辑关联的条目 id（「覆盖原保存」的目标）
+        self._store = LineupStore()
+        self._current_entry_id: str | None = None
+
         # ---- 左侧：棋子选择面板 ----
         self.unit_palette = UnitPaletteWidget()
         self.unit_palette.setFixedWidth(280)
@@ -52,6 +62,23 @@ class MainWindow(QMainWindow):
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(10, 10, 6, 10)
+
+        # 左上角：仓库 / 保存；从仓库点开条目后，在其下方出现「返回」
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
+        self.warehouse_button = QPushButton("仓库")
+        self.warehouse_button.clicked.connect(self._open_warehouse)
+        self.save_button = QPushButton("保存")
+        self.save_button.clicked.connect(self._on_save_clicked)
+        top_row.addWidget(self.warehouse_button)
+        top_row.addWidget(self.save_button)
+        top_row.addStretch(1)
+        left_layout.addLayout(top_row)
+
+        self.back_button = QPushButton("← 返回")
+        self.back_button.setVisible(False)
+        self.back_button.clicked.connect(self._on_back_to_warehouse)
+        left_layout.addWidget(self.back_button)
 
         self.title_label = QLabel()
         self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
@@ -105,12 +132,21 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.board_stack, 1)
         right_layout.addWidget(self.synergy_bar)
 
-        central = QWidget()
-        root = QHBoxLayout(central)
+        editor_page = QWidget()
+        root = QHBoxLayout(editor_page)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(left_panel)
         root.addWidget(right_panel, 1)
-        self.setCentralWidget(central)
+
+        # ---- 页面栈：0=编辑页，1=仓库页 ----
+        self.pages = QStackedWidget()
+        self.pages.addWidget(editor_page)
+        self.warehouse_page = WarehousePage()
+        self.warehouse_page.set_costs(costs_by_name)
+        self.warehouse_page.entryClicked.connect(self._on_lineup_entry_clicked)
+        self.warehouse_page.backToEditorRequested.connect(self._on_back_to_editor)
+        self.pages.addWidget(self.warehouse_page)
+        self.setCentralWidget(self.pages)
 
         self.stage_tabs.currentChanged.connect(self._on_stage_changed)
         for name in STAGE_NAMES:
@@ -188,3 +224,99 @@ class MainWindow(QMainWindow):
                 counter[trait] += placed.stars if trait == KDA_TRAIT else 1
         ordered = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
         self.synergy_bar.set_stats(ordered)
+
+    # ---------- 仓库 / 保存 / 返回 ----------
+
+    def _open_warehouse(self) -> None:
+        """点「仓库」：跳到仓库页面并刷新条目列表。"""
+        self.warehouse_page.set_lineups(self._store.lineups())
+        self.pages.setCurrentIndex(PAGE_WAREHOUSE)
+
+    def _on_back_to_editor(self) -> None:
+        """仓库页左上角的「← 返回编辑」：回到棋盘编辑页。"""
+        self.pages.setCurrentIndex(PAGE_EDITOR)
+
+    def _on_back_to_warehouse(self) -> None:
+        """编辑页左上角的「← 返回」：回到刚才点击阵容的仓库页面。"""
+        self.back_button.setVisible(False)
+        self._open_warehouse()
+
+    def _collect_boards_payload(self) -> list[dict]:
+        """当前三个棋盘的棋子站位快照（装备系统未实现，equipments 先留空列表）。"""
+        boards: list[dict] = []
+        for board in self.boards:
+            units = [
+                {
+                    "row": row,
+                    "col": col,
+                    "name": unit.name,
+                    "stars": unit.stars,
+                    "equipments": [],
+                }
+                for (row, col), unit in sorted(board.placements().items())
+                if unit.name != SPECIAL_UNIT_NAME  # 地狱偶像由摇滚恶魔羁绊自动生成，不入库
+            ]
+            boards.append({"units": units})
+        return boards
+
+    def _build_save_dialog(self) -> QMessageBox:
+        """保存小窗：有当前条目时可「覆盖原保存」，否则只有「新建条目」/「取消」。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("保存阵容")
+        box.setIcon(QMessageBox.Question)
+        box.setText("保存当前三个棋盘到仓库：覆盖原保存，还是新建条目？")
+        if self._current_entry_id is not None:
+            box.addButton("覆盖原保存", QMessageBox.AcceptRole)
+        box.addButton("新建条目", QMessageBox.AcceptRole)
+        box.addButton("取消", QMessageBox.RejectRole)
+        return box
+
+    def _ask_save_action(self) -> str | None:
+        """弹保存小窗；返回 'overwrite' / 'new' / None（取消）。"""
+        box = self._build_save_dialog()
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is None:
+            return None
+        text = clicked.text()
+        if text == "覆盖原保存":
+            return "overwrite"
+        if text == "新建条目":
+            return "new"
+        return None
+
+    def _on_save_clicked(self) -> None:
+        action = self._ask_save_action()
+        if action is None:
+            return
+        payload = self._collect_boards_payload()
+        if action == "overwrite" and self._current_entry_id is not None:
+            entry = self._store.update(self._current_entry_id, payload)
+            if entry is not None:
+                return
+            # 原条目已不存在 → 退而新建
+        entry = self._store.add(payload)
+        self._current_entry_id = entry["id"]
+
+    def _on_lineup_entry_clicked(self, lineup_id: str) -> None:
+        """仓库里点条目 → 把三阶段棋盘恢复到该阵容，回编辑页并显示「返回」。"""
+        entry = self._store.get(lineup_id)
+        if entry is None:
+            return
+        boards_data = entry.get("boards") or []
+        for i, board in enumerate(self.boards):
+            board.clear_units()
+            units = boards_data[i].get("units", []) if i < len(boards_data) else []
+            for unit in sorted(units, key=lambda u: (int(u.get("row", 0)), int(u.get("col", 0)))):
+                name = str(unit.get("name", ""))
+                if not name:
+                    continue
+                board.place_unit(
+                    int(unit.get("row", 0)),
+                    int(unit.get("col", 0)),
+                    name,
+                    int(unit.get("stars", 1)),
+                )
+        self._current_entry_id = lineup_id
+        self.back_button.setVisible(True)
+        self.pages.setCurrentIndex(PAGE_EDITOR)
